@@ -152,6 +152,7 @@ A integração utiliza:
 - Amazon Cognito
 - Amplify Auth (`aws-amplify`)
 - Amazon API Gateway (WebSocket) + AWS Lambda + Google Gemini — assistente IA (ver [CHAT_WEBSOCKET_IMPLEMENTACAO.md](./CHAT_WEBSOCKET_IMPLEMENTACAO.md))
+- Amazon API Gateway (REST) + AWS Lambda + Amazon S3 + Amazon DynamoDB — perfil do usuário (dados e foto) na rota `/profile`, protegida pelo Cognito (ver [PROFILE_S3_IMPLEMENTACAO.md](./PROFILE_S3_IMPLEMENTACAO.md))
 
 ### Qualidade
 - Git
@@ -187,6 +188,8 @@ A integração utiliza:
 O Cognito cuida da identidade. Os hábitos e check-ins ainda são armazenados localmente no navegador.
 
 **Assistente IA:** a página `/assistente` abre uma conexão WebSocket autenticada (access token do Cognito) com um API Gateway WebSocket. A rota `$default` invoca uma Lambda que consulta o Google Gemini e devolve a resposta pela API de gerenciamento de conexões. O chat não acessa os hábitos do usuário. Detalhes e configuração AWS em [CHAT_WEBSOCKET_IMPLEMENTACAO.md](./CHAT_WEBSOCKET_IMPLEMENTACAO.md).
+
+**Perfil do usuário:** a página Meu perfil envia os dados cadastrais e a foto com `fetch` (PUT) para a rota `/profile` de uma API Gateway REST com autorizador Cognito (ID token). Uma Lambda grava a foto no bucket S3 `mateus-pinheiro-profile-2026.2` e os dados na tabela DynamoDB `mateus-pinheiro-message-2026.2`; o GET devolve o perfil do próprio usuário. Detalhes em [PROFILE_S3_IMPLEMENTACAO.md](./PROFILE_S3_IMPLEMENTACAO.md).
 
 > **Importante:** API Gateway e Lambda são usados apenas pelo assistente IA. Hábitos e check-ins continuam no `localStorage`; DynamoDB e uma API de dados por usuário permanecem como possibilidades de evolução.
 

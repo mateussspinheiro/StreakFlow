@@ -85,6 +85,14 @@ export async function getAccessToken() {
   if (!token) throw Object.assign(new Error(), { name: 'UserUnAuthenticatedException' })
   return token
 }
+/** ID token atual do Cognito, exigido pelo autorizador Cognito da API Gateway REST (rota /profile). */
+export async function getIdToken() {
+  configureAuth()
+  const session = await cognito.fetchAuthSession()
+  const token = session.tokens?.idToken?.toString()
+  if (!token) throw Object.assign(new Error(), { name: 'UserUnAuthenticatedException' })
+  return token
+}
 export function clearOAuthDestination() {
   oauthDestination = null
   state = { ...state, oauthDestination: null }
