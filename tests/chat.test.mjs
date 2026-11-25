@@ -141,3 +141,22 @@ test('Frontend monta URL wss autenticada e interpreta eventos do servidor', () =
   assert.ok(client.validateQuestion('   ').error)
   assert.ok(client.validateQuestion('x'.repeat(client.MAX_QUESTION_LENGTH + 1)).error)
 })
+
+test('Frontend carrega a conversa anterior (memória do agente Strands) e limpa na nova conversa', () => {
+  const history = client.parseChatEvent(JSON.stringify({ type: 'history', messages: [
+    { role: 'user', text: 'Meu nome é Mateus' },
+    { role: 'assistant', text: 'Prazer, Mateus!' },
+    { role: 'system', text: 'ignorar' },
+    { role: 'user', text: '' },
+    null,
+  ] }))
+  assert.equal(history.messages.length, 2)
+  const loaded = client.applyChatEvent([], history)
+  assert.deepEqual(JSON.parse(JSON.stringify(loaded.map(message => [message.role, message.text]))), [['user', 'Meu nome é Mateus'], ['assistant', 'Prazer, Mateus!']])
+  assert.equal(loaded[0].state, 'answered')
+  // Não sobrescreve uma conversa que já está na tela.
+  const current = [{ id: 'q1', role: 'user', text: 'Oi', state: 'sent' }]
+  assert.equal(client.applyChatEvent(current, history), current)
+  assert.deepEqual([...client.applyChatEvent(loaded, client.parseChatEvent(JSON.stringify({ type: 'reset' })))], [])
+  assert.equal(client.parseChatEvent(JSON.stringify({ type: 'history' })), null)
+})

@@ -1,0 +1,2 @@
+# Scripts executados no Linux (AWS CloudShell) precisam de fim de linha LF.
+*.sh text eol=lf

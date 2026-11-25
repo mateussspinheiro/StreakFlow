@@ -22,3 +22,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Agente Strands (Python)
+__pycache__/
+*.pyc
+.venv/
+aws/lambda/streakflow-agent/package/
+aws/lambda/streakflow-agent/sessions/
+aws/lambda/streakflow-agent/*.zip

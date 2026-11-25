@@ -1,6 +1,7 @@
-// Protocolo do chat via API Gateway WebSocket (rota $default).
-// Cliente → servidor: { type: 'ask', id, question }
+// Protocolo do chat via API Gateway WebSocket (rota $default → Lambda com Strands Agents).
+// Cliente → servidor: { type: 'ask', id, question, token } | { type: 'history', token } | { type: 'reset', token }
 // Servidor → cliente: { type: 'processing' | 'answer' | 'error', id, answer?, message?, model? }
+//                     | { type: 'history', messages: [{ role, text }] } | { type: 'reset' }
 export const MAX_QUESTION_LENGTH = 1000
 
 export type ChatStatus = 'unconfigured' | 'connecting' | 'open' | 'closed' | 'error'
@@ -13,6 +14,8 @@ export type ChatEvent =
   | { type: 'processing'; id: string }
   | { type: 'answer'; id: string; answer: string; model?: string }
   | { type: 'error'; id: string | null; message: string }
+  | { type: 'history'; messages: { role: 'user' | 'assistant'; text: string }[] }
+  | { type: 'reset' }
 
 export function chatSocketUrl(base: string, token: string) {
   const url = new URL(base.trim())
@@ -30,6 +33,15 @@ export function parseChatEvent(raw: unknown): ChatEvent | null {
   const id = typeof data.id === 'string' ? data.id : null
   if (data.type === 'processing' && id) return { type: 'processing', id }
   if (data.type === 'answer' && id && typeof data.answer === 'string') return { type: 'answer', id, answer: data.answer, model: typeof data.model === 'string' ? data.model : undefined }
+  if (data.type === 'history' && Array.isArray(data.messages)) {
+    const messages: { role: 'user' | 'assistant'; text: string }[] = []
+    for (const item of data.messages as unknown[]) {
+      const { role, text } = (item ?? {}) as Record<string, unknown>
+      if ((role === 'user' || role === 'assistant') && typeof text === 'string' && text) messages.push({ role, text })
+    }
+    return { type: 'history', messages }
+  }
+  if (data.type === 'reset') return { type: 'reset' }
   if (data.type === 'error') return { type: 'error', id, message: typeof data.message === 'string' ? data.message : 'Erro no assistente.' }
   return null
 }
@@ -38,6 +50,14 @@ const setState = (messages: ChatMessage[], id: string | null, state: QuestionSta
   messages.map(message => message.role === 'user' && message.id === id && message.state !== 'answered' ? { ...message, state } : message)
 
 export function applyChatEvent(messages: ChatMessage[], event: ChatEvent): ChatMessage[] {
+  // Conversa anterior (memória do agente): só entra se a tela ainda estiver vazia.
+  if (event.type === 'history') {
+    if (messages.length) return messages
+    return event.messages.map((item, index): ChatMessage => item.role === 'user'
+      ? { id: `history-${index}`, role: 'user', text: item.text, state: 'answered' }
+      : { id: `history-${index}`, role: 'assistant', text: item.text })
+  }
+  if (event.type === 'reset') return []
   if (event.type === 'processing') return setState(messages, event.id, 'processing')
   if (event.type === 'answer') return [...setState(messages, event.id, 'answered'), { id: `${event.id}:answer`, role: 'assistant', text: event.answer, model: event.model }]
   return [...setState(messages, event.id, 'failed'), { id: `${event.id ?? 'server'}:error:${messages.length}`, role: 'error', text: event.message }]

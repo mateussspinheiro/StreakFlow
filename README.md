@@ -152,6 +152,7 @@ A integração utiliza:
 - Amazon Cognito
 - Amplify Auth (`aws-amplify`)
 - Amazon API Gateway (WebSocket) + AWS Lambda + Google Gemini — assistente IA (ver [CHAT_WEBSOCKET_IMPLEMENTACAO.md](./CHAT_WEBSOCKET_IMPLEMENTACAO.md))
+- Strands Agents (Python) + Amazon S3 — agente do assistente IA com memória da conversa e hora certa do Brasil via NTP.br (ver [STRANDS_AGENTE_IMPLEMENTACAO.md](./STRANDS_AGENTE_IMPLEMENTACAO.md))
 - Amazon API Gateway (REST) + AWS Lambda + Amazon S3 + Amazon DynamoDB — perfil do usuário (dados e foto) na rota `/profile`, protegida pelo Cognito (ver [PROFILE_S3_IMPLEMENTACAO.md](./PROFILE_S3_IMPLEMENTACAO.md))
 
 ### Qualidade
@@ -188,6 +189,8 @@ A integração utiliza:
 O Cognito cuida da identidade. Os hábitos e check-ins ainda são armazenados localmente no navegador.
 
 **Assistente IA:** a página `/assistente` abre uma conexão WebSocket autenticada (access token do Cognito) com um API Gateway WebSocket. A rota `$default` invoca uma Lambda que consulta o Google Gemini e devolve a resposta pela API de gerenciamento de conexões. O chat não acessa os hábitos do usuário. Detalhes e configuração AWS em [CHAT_WEBSOCKET_IMPLEMENTACAO.md](./CHAT_WEBSOCKET_IMPLEMENTACAO.md).
+
+**Agente Strands:** a rota `$default` do chat usa a Lambda Python `streakflow-agent`, feita com o framework Strands Agents. O agente lembra das mensagens anteriores de cada usuário (S3SessionManager no bucket `mateus-pinheiro-profile-2026.2`, pasta `agent-sessions/`) e responde a hora certa atual do Brasil com a ferramenta `hora_certa_brasil`, que consulta o NTP.br (mesma fonte de https://relogio.ntp.br/horacerta/glight.php). Detalhes em [STRANDS_AGENTE_IMPLEMENTACAO.md](./STRANDS_AGENTE_IMPLEMENTACAO.md).
 
 **Perfil do usuário:** a página Meu perfil envia os dados cadastrais e a foto com `fetch` (PUT) para a rota `/profile` de uma API Gateway REST com autorizador Cognito (ID token). Uma Lambda grava a foto no bucket S3 `mateus-pinheiro-profile-2026.2` e os dados na tabela DynamoDB `mateus-pinheiro-message-2026.2`; o GET devolve o perfil do próprio usuário. Detalhes em [PROFILE_S3_IMPLEMENTACAO.md](./PROFILE_S3_IMPLEMENTACAO.md).
 
@@ -419,6 +422,7 @@ Os commits mais recentes registram:
 - [x] Domínio personalizado
 - [x] Testes automatizados
 - [x] Assistente IA via API Gateway WebSocket + Lambda + Gemini (código; requer configuração na AWS)
+- [x] Agente Strands com memória da conversa (S3) e hora certa do Brasil (NTP.br)
 
 ### Próximas evoluções
 
@@ -442,6 +446,7 @@ Os commits mais recentes registram:
 - [COGNITO_IMPLEMENTACAO.md](./COGNITO_IMPLEMENTACAO.md)
 - [GOOGLE_COGNITO_IMPLEMENTACAO.md](./GOOGLE_COGNITO_IMPLEMENTACAO.md)
 - [CHAT_WEBSOCKET_IMPLEMENTACAO.md](./CHAT_WEBSOCKET_IMPLEMENTACAO.md)
+- [STRANDS_AGENTE_IMPLEMENTACAO.md](./STRANDS_AGENTE_IMPLEMENTACAO.md)
 
 ---
 
