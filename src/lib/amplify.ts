@@ -11,14 +11,14 @@ export function configureAuth(env = import.meta.env) {
       : 'O acesso à conta ainda não está configurado. Tente novamente mais tarde.')
   }
   // Ordem importa: o Amplify escolhe a 1ª URL cujo texto contém o hostname atual.
-  // A raiz vem antes de streakflow.* porque "streakflow.mateus-pinheiro..." também contém "mateus-pinheiro...".
+  // A raiz vem antes de streakflow.* e www.* porque esses endereços também contêm "mateus-pinheiro...".
   Amplify.configure({ Auth: { Cognito: { userPoolId, userPoolClientId, loginWith: {
     email: true,
     oauth: {
       domain: 'us-east-1ceh8jusxq.auth.us-east-1.amazoncognito.com',
       scopes: ['openid', 'email', 'profile'],
-      redirectSignIn: ['http://localhost:5173/', 'https://mateus-pinheiro.feliz.web.ufersa.dev.br/', 'https://streakflow.mateus-pinheiro.feliz.web.ufersa.dev.br/'],
-      redirectSignOut: ['http://localhost:5173/', 'https://mateus-pinheiro.feliz.web.ufersa.dev.br/', 'https://streakflow.mateus-pinheiro.feliz.web.ufersa.dev.br/'],
+      redirectSignIn: ['http://localhost:5173/', 'https://mateus-pinheiro.feliz.web.ufersa.dev.br/', 'https://streakflow.mateus-pinheiro.feliz.web.ufersa.dev.br/', 'https://www.mateus-pinheiro.feliz.web.ufersa.dev.br/'],
+      redirectSignOut: ['http://localhost:5173/', 'https://mateus-pinheiro.feliz.web.ufersa.dev.br/', 'https://streakflow.mateus-pinheiro.feliz.web.ufersa.dev.br/', 'https://www.mateus-pinheiro.feliz.web.ufersa.dev.br/'],
       responseType: 'code',
     },
   } } } })

@@ -396,5 +396,9 @@ test('Google: configuração OAuth usa code, hostname e URLs de retorno autoriza
   assert.equal(loginWith.oauth.domain, 'us-east-1ceh8jusxq.auth.us-east-1.amazoncognito.com')
   assert.deepEqual(Array.from(loginWith.oauth.scopes), ['openid', 'email', 'profile'])
   assert.ok(loginWith.oauth.redirectSignIn.includes('http://localhost:5173/'))
+  assert.ok(loginWith.oauth.redirectSignIn.includes('https://www.mateus-pinheiro.feliz.web.ufersa.dev.br/'))
+  // a raiz precisa vir antes do www., senão quem acessa a raiz seria redirecionado para o www.
+  const urls = Array.from(loginWith.oauth.redirectSignIn)
+  assert.ok(urls.indexOf('https://mateus-pinheiro.feliz.web.ufersa.dev.br/') < urls.indexOf('https://www.mateus-pinheiro.feliz.web.ufersa.dev.br/'))
   assert.deepEqual(Array.from(loginWith.oauth.redirectSignIn), Array.from(loginWith.oauth.redirectSignOut))
 })
