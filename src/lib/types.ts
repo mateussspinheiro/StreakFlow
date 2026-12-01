@@ -64,4 +64,5 @@ export type StreakFlowState = StreakFlowData & {
   storageError: string | null
   sync: SyncStatus
   syncError: string | null
+  cloudVersion: number // muda a cada carga/gravação bem-sucedida na AWS
 }

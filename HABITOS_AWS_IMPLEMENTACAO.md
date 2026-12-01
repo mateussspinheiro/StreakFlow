@@ -36,6 +36,8 @@ Lambda streakflow-profile (a mesma do perfil)
 | `src/main.tsx` | Liga a sincronização quando há endereço configurado. |
 | `src/components/Sidebar.tsx`, `src/App.tsx`, `src/index.css` | Indicador de sincronização e aviso de erro. |
 | `tests/habits-cloud.test.mjs` | Testes da Lambda, do cliente HTTP e da sincronização. |
+| `src/lib/apiViews.ts`, `src/lib/useApiView.ts` | Tipos das respostas e hook que busca `/dashboard`, `/history`, `/progress` e `/settings`. |
+| `tests/views-api.test.mjs` | Testes das rotas de tela: mesmos números que o app, filtros, preferências e cliente. |
 
 ## Configuração na AWS (us-east-1)
 
@@ -54,6 +56,39 @@ Lambda streakflow-profile (a mesma do perfil)
 
 ### 3. Frontend (Amplify)
 Nenhuma variável nova é obrigatória: `VITE_PROFILE_API_URL` já aponta para `…/profile`, e o app usa `…/habits`. Depois do push na `main`, aguarde o build do Amplify terminar.
+
+## Rotas das telas da barra lateral
+
+Cada item da barra lateral agora tem rota própria na mesma API (mesma Lambda, mesmo autorizador Cognito):
+
+| Item da barra lateral | Rota | O que faz |
+|---|---|---|
+| Dashboard | `GET /dashboard?date=AAAA-MM-DD` | Hábitos ativos, concluídos hoje, progresso do dia, sequência atual e recorde, pendentes de hoje. |
+| Meus hábitos | `GET` / `PUT /habits` | Lê e grava hábitos e check-ins (já existia). |
+| Histórico | `GET /history?date=…&period=7\|14\|30&habitId=…&on=AAAA-MM-DD` | Check-ins filtrados por período, hábito ou dia, do mais recente ao mais antigo, com o nome do hábito. |
+| Progresso | `GET /progress?date=…&period=7\|14\|30` | Taxa de conclusão, sequências, gráfico por dia, meta semanal de cada hábito e insights. |
+| Assistente IA | WebSocket `chat.…` | Já existia (token JWT do Cognito + memória). |
+| Meu perfil | `GET` / `PUT /profile` | Já existia (DynamoDB + foto no S3). |
+| Configurações | `GET` / `PUT /settings` | Lê e grava só as preferências (tema, primeiro dia da semana, modo compacto, lembretes). |
+
+- Os números são calculados na Lambda com as mesmas regras do app (os testes comparam os dois). O app envia `date` com o dia local; sem ele, a Lambda usa o dia de Brasília.
+- Enquanto a resposta não chega, ou se a API falhar, a tela mostra o cálculo local, então nada fica em branco.
+- Depois de cada gravação (`PUT /habits` ou `PUT /settings`), as telas abertas consultam a API de novo.
+
+### Configuração no API Gateway
+Para cada recurso abaixo, repita os passos 1 a 5 da seção anterior (criar recurso na raiz, métodos com **Integração de proxy do Lambda** para `streakflow-profile`, autorização `cognito-streakflow`, **Habilitar CORS** com `Authorization,Content-Type`):
+
+| Recurso | Métodos | CORS |
+|---|---|---|
+| `/dashboard` | GET | GET, OPTIONS |
+| `/history` | GET | GET, OPTIONS |
+| `/progress` | GET | GET, OPTIONS |
+| `/settings` | GET, PUT | GET, PUT, OPTIONS |
+
+Depois, **Implantar API** → estágio `prod`, e faça **Deploy** do novo `index.mjs` na Lambda.
+
+### Evidências
+No DevTools → Network → Fetch/XHR, abra cada item da barra lateral: Dashboard → `GET …/dashboard` 200; Histórico → `GET …/history` 200; Progresso → `GET …/progress` 200; Configurações → `GET …/settings` 200 e, ao mudar uma opção, `PUT …/settings` 200 (no DynamoDB, o campo `settings` do item `habits#<sub>` muda). No CloudWatch aparecem `Tela consultada` e `Preferências salvas`.
 
 ## Evidências para a apresentação
 

@@ -71,7 +71,12 @@ const listeners = new Set<() => void>()
 // ---------------------------------------------------------------- sincronização com a AWS
 // Com a nuvem configurada, a fonte dos hábitos é a rota /habits da API (Lambda + DynamoDB).
 // O localStorage vira um cache da última versão do usuário logado (campo owner = sub).
-export type CloudSync = { load(): Promise<unknown | null>; save(data: CloudData): Promise<void> }
+export type CloudSync = {
+  load(): Promise<unknown | null>
+  save(data: CloudData): Promise<void>
+  saveSettings?(settings: Settings): Promise<void>
+  get?(route: string, query?: Record<string, string | number | undefined>): Promise<unknown | null>
+}
 export const SAVE_DELAY_MS = 400
 let cloud: CloudSync | null = null
 let syncStatus: SyncStatus = 'local'
@@ -81,12 +86,13 @@ let syncRevision = 0
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 let saving = false
 let pendingSave = false
+let cloudVersion = 0
 
 export function configureCloudSync(adapter: CloudSync | null) {
   cloud = adapter
 }
 
-const meta = () => ({ authenticated: !!authenticatedUser, sync: syncStatus, syncError })
+const meta = () => ({ authenticated: !!authenticatedUser, sync: syncStatus, syncError, cloudVersion })
 const cloudPayload = (data: StreakFlowData): CloudData => ({ version: 3, habits: data.habits, completions: data.completions, settings: data.settings })
 const errorText = (error: unknown, fallback: string) => isRecord(error) && typeof error.message === 'string' && error.message ? error.message : fallback
 
@@ -134,14 +140,44 @@ function writableState() {
   return current
 }
 
-function commit(data: StreakFlowData) {
+function commit(data: StreakFlowData, target: 'habits' | 'settings' = 'habits') {
   writableState()
   const toCloud = !!cloud && !!authenticatedUser && cloudReadyFor === authenticatedUser.sub
   const next = validateData(toCloud ? { ...data, owner: authenticatedUser!.sub } : data)
   writeStored('data', next)
   if (toCloud) { syncStatus = 'saving'; syncError = null }
   publish({ ...next, ...meta(), storageError: null })
-  if (toCloud) scheduleSave()
+  if (!toCloud) return
+  // Preferências vão para PUT /settings; hábitos e check-ins, para PUT /habits.
+  if (target === 'settings' && cloud!.saveSettings) void flushSettings(next.settings)
+  else scheduleSave()
+}
+
+async function flushSettings(settings: Settings) {
+  const revision = syncRevision
+  try {
+    await cloud!.saveSettings!(settings)
+    if (revision === syncRevision && !saving && !saveTimer) { cloudVersion++; setSync('synced', null) }
+  } catch (error) {
+    if (revision === syncRevision) setSync('error', errorText(error, 'Não foi possível salvar suas preferências na nuvem.'))
+  }
+}
+
+/** Consulta uma rota de tela da API (/dashboard, /history, /progress, /settings).
+ *  Devolve null quando a nuvem não está configurada ou os dados ainda não foram carregados. */
+export async function fetchView<T = unknown>(route: string, query?: Record<string, string | number | undefined>): Promise<T | null> {
+  if (!cloud?.get || !authenticatedUser || cloudReadyFor !== authenticatedUser.sub) return null
+  return await cloud.get(route, query) as T | null
+}
+
+/** Aplica as preferências lidas em GET /settings, sem reenviá-las. */
+export function applyCloudSettings(settings: unknown) {
+  if (!isSettings(settings)) return
+  const current = getState()
+  if (current.storageError || JSON.stringify(current.settings) === JSON.stringify({ ...settings, theme: settings.theme ?? 'system' })) return
+  const next = validateData({ ...current, settings: { ...settings, theme: settings.theme ?? 'system' } })
+  try { writeStored('data', next) } catch { /* cache */ }
+  publish({ ...next, ...meta(), storageError: null })
 }
 
 function scheduleSave(delay = SAVE_DELAY_MS) {
@@ -159,7 +195,7 @@ async function flushSave() {
   const revision = syncRevision
   try {
     await cloud.save(cloudPayload(getState()))
-    if (revision === syncRevision && !pendingSave && !saveTimer) setSync('synced', null)
+    if (revision === syncRevision && !pendingSave && !saveTimer) { cloudVersion++; setSync('synced', null) }
   } catch (error) {
     if (revision === syncRevision) setSync('error', errorText(error, 'Não foi possível salvar seus hábitos na nuvem. As alterações ficaram neste navegador.'))
   } finally {
@@ -195,6 +231,7 @@ async function loadFromCloud(sub: string) {
     }
     try { writeStored('data', data) } catch { /* a cópia local é só um cache */ }
     cloudReadyFor = sub
+    cloudVersion++
     syncStatus = 'synced'
     syncError = null
     publish({ ...data, ...meta(), storageError: null })
@@ -360,7 +397,7 @@ export function toggleCompletion(id: number) {
 
 export function saveSettings(settings: Settings) {
   if (!isSettings(settings)) throw new Error('Verifique as preferências selecionadas.')
-  commit({ ...authenticatedState(), settings: { ...settings } })
+  commit({ ...authenticatedState(), settings: { ...settings } }, 'settings')
 }
 
 // Parcial/ignorado não sustentam sequência: são dias sem conclusão, assim como um dia sem registro.

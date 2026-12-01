@@ -7,6 +7,11 @@
 // Rota /habits, protegida pelo mesmo autorizador Cognito:
 //  - PUT: grava no DynamoDB os hábitos, os check-ins e as preferências do usuário.
 //  - GET: devolve esses dados (404 quando o usuário ainda não salvou nada).
+// Rotas das telas, calculadas a partir desses dados (mesmo autorizador):
+//  - GET /dashboard: resumo do dia (ativos, concluídos, progresso, sequências).
+//  - GET /history: check-ins filtrados por período, hábito e data.
+//  - GET /progress: indicadores, gráfico diário, metas semanais e insights.
+//  - GET e PUT /settings: preferências do usuário.
 // O usuário é identificado pelo "sub" do token já validado pelo autorizador.
 // Sem dependências externas: usa o AWS SDK v3 que já vem no runtime Node.js da Lambda.
 
@@ -178,6 +183,223 @@ export function fromAttribute(attr) {
   return undefined
 }
 
+// ---------------------------------------------------------------- telas (rotas /dashboard, /history, /progress, /settings)
+// Os indicadores seguem as mesmas regras do app (src/lib/habits.ts, consistency.ts, insights.ts
+// e getIndicators/weeklyProgress em streakflow.ts). As datas são tratadas ao meio-dia UTC
+// para não depender do fuso do servidor; o app envia a data local do usuário em ?date=.
+const noon = day => new Date(`${day}T12:00:00Z`)
+export const dayKey = (date = new Date()) => `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`
+const addDays = (date, amount) => { const next = new Date(date); next.setUTCDate(next.getUTCDate() + amount); return next }
+const isDay = value => typeof value === 'string' && DATE_KEY.test(value) && dayKey(noon(value)) === value
+export const lastDays = (count, today) => Array.from({ length: count }, (_, index) => dayKey(addDays(today, index - count + 1)))
+const isRest = record => record.status === 'planned_rest' && record.tracking?.allowPlannedRest === true
+
+function streakOf(dates, today) {
+  const unique = new Set(dates)
+  let cursor = today
+  if (!unique.has(dayKey(cursor))) cursor = addDays(cursor, -1)
+  let result = 0
+  while (unique.has(dayKey(cursor))) { result++; cursor = addDays(cursor, -1) }
+  return result
+}
+
+function longestOf(dates) {
+  let best = 0, current = 0, previous = ''
+  for (const day of [...new Set(dates.filter(isDay))].sort()) {
+    current = dayKey(addDays(noon(day), -1)) === previous ? current + 1 : 1
+    best = Math.max(best, current)
+    previous = day
+  }
+  return best
+}
+
+export function habitStreaks(records, habitId, today) {
+  const list = records.filter(c => c.habitId === habitId && c.date <= dayKey(today))
+  const completed = list.filter(c => c.status === 'completed').map(c => c.date)
+  if (!list.some(isRest)) return { current: streakOf(completed, today), best: longestOf(completed) }
+  const days = new Map(list.filter(c => c.status === 'completed' || isRest(c)).map(c => [c.date, c]))
+  let cursor = today
+  if (!days.has(dayKey(cursor))) cursor = addDays(cursor, -1)
+  let current = 0
+  while (days.has(dayKey(cursor))) { if (days.get(dayKey(cursor)).status === 'completed') current++; cursor = addDays(cursor, -1) }
+  let best = 0, count = 0, previous = ''
+  for (const day of [...days.keys()].sort()) {
+    if (dayKey(addDays(noon(day), -1)) !== previous) count = 0
+    if (days.get(day).status === 'completed') count++
+    best = Math.max(best, count)
+    previous = day
+  }
+  return { current, best }
+}
+
+export function indicators(habits, completions, today) {
+  const day = dayKey(today)
+  const byHabit = new Map()
+  const completedToday = new Set(), restingToday = new Set()
+  for (const record of completions) {
+    byHabit.set(record.habitId, [...(byHabit.get(record.habitId) ?? []), record])
+    if (record.date === day && record.status === 'completed') completedToday.add(record.habitId)
+    if (record.date === day && isRest(record)) restingToday.add(record.habitId)
+  }
+  const completed = habits.filter(h => completedToday.has(h.id)).length
+  const sequences = habits.map(h => habitStreaks(byHabit.get(h.id) ?? [], h.id, today))
+  const rest = habits.filter(h => restingToday.has(h.id)).length
+  const scheduled = habits.length - rest
+  const evaluated = completions.filter(c => !isRest(c))
+  return {
+    completed, scheduled, rest,
+    progress: scheduled ? Math.round(completed / scheduled * 100) : 0,
+    currentStreak: Math.max(0, ...sequences.map(s => s.current)),
+    bestStreak: Math.max(0, ...sequences.map(s => s.best)),
+    total: completions.filter(c => c.status === 'completed').length,
+    checkIns: completions.length,
+    completionRate: evaluated.length ? Math.round(evaluated.filter(c => c.status === 'completed').length / evaluated.length * 100) : null,
+  }
+}
+
+function weekOf(firstDay, today) {
+  const start = addDays(today, -((today.getUTCDay() - firstDay + 7) % 7))
+  return lastDays(7, addDays(start, 6))
+}
+
+export function insightsOf(habits, records, today) {
+  const days = lastDays(14, today)
+  const recent = new Set(days.slice(7)), previous = new Set(days.slice(0, 7))
+  const completed = records.filter(c => c.status === 'completed' && c.date <= dayKey(today))
+  const ranked = habits.map(habit => {
+    const observed = days.slice(7).filter(day => day >= habit.createdAt).length
+    const rest = records.filter(c => c.habitId === habit.id && recent.has(c.date) && isRest(c)).length
+    const eligible = observed - rest
+    const count = completed.filter(c => c.habitId === habit.id && recent.has(c.date)).length
+    return { habit, count, eligible, observed, rate: eligible ? count / eligible : 0 }
+  }).filter(item => item.observed === 7 && item.eligible > 0 && item.count > 0).sort((a, b) => b.rate - a.rate || a.habit.id - b.habit.id)
+  const best = ranked.length && (ranked.length === 1 || ranked[0].rate > ranked[1].rate) ? ranked[0] : null
+  const messages = []
+  if (best) messages.push(`${best.habit.title}: ${best.count} conclusões em ${best.eligible} dias de atividade nos últimos 7 dias, seu hábito mais consistente nesse período.`)
+  const stable = new Set(habits.filter(h => h.createdAt <= days[0]).map(h => h.id))
+  const currentCount = completed.filter(c => stable.has(c.habitId) && recent.has(c.date)).length
+  const previousCount = completed.filter(c => stable.has(c.habitId) && previous.has(c.date)).length
+  if (previousCount > 0) {
+    const change = Math.round((currentCount - previousCount) / previousCount * 100)
+    messages.push(change === 0 ? 'Os hábitos presentes nos dois períodos tiveram a mesma quantidade de conclusões nos últimos 7 dias e nos 7 anteriores.' : `Nos hábitos presentes nos dois períodos, houve ${Math.abs(change)}% ${change > 0 ? 'mais' : 'menos'} conclusões nos últimos 7 dias (${currentCount}) que nos 7 anteriores (${previousCount}).`)
+  }
+  return { mostConsistent: best ? { habitId: best.habit.id, title: best.habit.title, count: best.count, eligible: best.eligible } : null, messages }
+}
+
+/** Data de referência: ?date=AAAA-MM-DD enviado pelo app; sem ela, a data de Brasília. */
+function referenceDay(event, now) {
+  const value = event.queryStringParameters?.date
+  if (value !== undefined && value !== null && value !== '') {
+    if (!isDay(value)) throw new HttpError(400, 'Data inválida. Use AAAA-MM-DD.')
+    return noon(value)
+  }
+  return noon(dayKey(new Date(now().getTime() - 3 * 3600 * 1000)))
+}
+
+const emptyHabits = () => ({ habits: [], completions: [], settings: {}, updatedAt: null })
+async function readHabits(store, userId) {
+  const item = await store.getHabits(userId)
+  return item ? { habits: item.habits ?? [], completions: item.completions ?? [], settings: item.settings ?? {}, updatedAt: item.updatedAt ?? null } : emptyHabits()
+}
+
+export function dashboardView(data, today) {
+  const day = dayKey(today)
+  const result = indicators(data.habits, data.completions, today)
+  return {
+    date: day,
+    activeHabits: data.habits.length,
+    completedToday: result.completed,
+    scheduledToday: result.scheduled,
+    restingToday: result.rest,
+    progress: result.progress,
+    currentStreak: result.currentStreak,
+    bestStreak: result.bestStreak,
+    totalCompleted: result.total,
+    checkIns: result.checkIns,
+    pendingToday: data.habits.filter(h => !data.completions.some(c => c.habitId === h.id && c.date === day && (c.status === 'completed' || isRest(c)))).map(h => ({ habitId: h.id, title: h.title })),
+  }
+}
+
+export function historyView(data, today, query = {}) {
+  const day = dayKey(today)
+  const period = Number(query.period ?? 0)
+  if (![0, 7, 14, 30].includes(period)) throw new HttpError(400, 'Período inválido. Use 0, 7, 14 ou 30.')
+  const habitId = query.habitId ? Number(query.habitId) : null
+  if (query.habitId && !Number.isSafeInteger(habitId)) throw new HttpError(400, 'Hábito inválido.')
+  const on = query.on || ''
+  if (on && !isDay(on)) throw new HttpError(400, 'Data específica inválida.')
+  const first = period ? lastDays(period, today)[0] : ''
+  const titles = new Map(data.habits.map(h => [h.id, h.title]))
+  const items = data.completions
+    .filter(c => c.date >= first && c.date <= day && (!on || c.date === on) && (habitId === null || c.habitId === habitId))
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.time ?? '').localeCompare(a.time ?? '') || a.habitId - b.habitId)
+    .map(c => ({ ...c, habitTitle: titles.get(c.habitId) ?? null }))
+  return { date: day, period, habitId, on: on || null, total: items.length, items }
+}
+
+export function progressView(data, today, query = {}) {
+  const day = dayKey(today)
+  const period = Number(query.period ?? 7)
+  if (![7, 14, 30].includes(period)) throw new HttpError(400, 'Período inválido. Use 7, 14 ou 30.')
+  const firstDay = data.settings?.firstDayOfWeek === 0 ? 0 : 1
+  const result = indicators(data.habits, data.completions, today)
+  const records = data.completions
+  const daily = lastDays(period, today).map(date => {
+    const eligible = data.habits.filter(h => h.createdAt <= date && !records.some(c => c.habitId === h.id && c.date === date && isRest(c)))
+    const completed = eligible.filter(h => records.some(c => c.habitId === h.id && c.date === date && c.status === 'completed')).length
+    return { date, eligible: eligible.length, completed, rate: eligible.length ? Math.round(completed / eligible.length * 100) : 0 }
+  })
+  const week = new Set(weekOf(firstDay, today))
+  const habits = data.habits.map(habit => {
+    const count = records.filter(c => c.habitId === habit.id && c.status === 'completed' && week.has(c.date) && c.date <= day).length
+    return { habitId: habit.id, title: habit.title, weeklyGoal: habit.weeklyGoal, weekCount: count, weekPercent: Math.min(100, Math.round(count / habit.weeklyGoal * 100)), currentStreak: habitStreaks(records, habit.id, today).current }
+  })
+  return {
+    date: day, period,
+    checkIns: result.checkIns, totalCompleted: result.total, completionRate: result.completionRate,
+    currentStreak: result.currentStreak, bestStreak: result.bestStreak,
+    insights: insightsOf(data.habits, records, today),
+    daily, habits,
+  }
+}
+
+const SETTINGS_KEYS = ['compact', 'habitReminders', 'weeklySummary', 'firstDayOfWeek', 'theme']
+export function processSettings(body) {
+  let input
+  try { input = JSON.parse(body ?? '') } catch { throw new HttpError(400, 'Envie as preferências em JSON.') }
+  const settings = isObject(input) && isObject(input.settings) ? input.settings : input
+  if (!isObject(settings)) throw new HttpError(400, 'Envie as preferências em JSON.')
+  for (const key of ['compact', 'habitReminders', 'weeklySummary']) if (typeof settings[key] !== 'boolean') throw new HttpError(400, `Preferência ${key} inválida.`)
+  if (settings.firstDayOfWeek !== 0 && settings.firstDayOfWeek !== 1) throw new HttpError(400, 'Primeiro dia da semana inválido.')
+  const theme = settings.theme ?? 'system'
+  if (!['light', 'dark', 'system'].includes(theme)) throw new HttpError(400, 'Tema inválido.')
+  return Object.fromEntries(SETTINGS_KEYS.map(key => [key, key === 'theme' ? theme : settings[key]]))
+}
+
+export const VIEW_ROUTES = ['/dashboard', '/history', '/progress', '/settings']
+
+async function handleView(route, method, event, userId, store, now, reply, origin) {
+  if (route === '/settings' && method === 'PUT') {
+    const body = event.isBase64Encoded ? Buffer.from(event.body ?? '', 'base64').toString('utf8') : event.body
+    const settings = processSettings(body)
+    const updatedAt = now().toISOString()
+    await store.updateSettings(userId, settings, updatedAt, event.requestContext.authorizer.claims.email ?? '')
+    log('Preferências salvas', { userId })
+    return reply(200, { settings, updatedAt }, origin)
+  }
+  if (method !== 'GET') return reply(405, { message: 'Método não permitido.' }, origin)
+  const data = await readHabits(store, userId)
+  if (route === '/settings') {
+    if (!data.updatedAt) return reply(404, { message: 'Nenhuma preferência salva ainda.' }, origin)
+    return reply(200, { settings: data.settings, updatedAt: data.updatedAt }, origin)
+  }
+  const today = referenceDay(event, now)
+  const query = event.queryStringParameters ?? {}
+  const view = route === '/dashboard' ? dashboardView(data, today) : route === '/history' ? historyView(data, today, query) : progressView(data, today, query)
+  log('Tela consultada', { userId, route })
+  return reply(200, { ...view, updatedAt: data.updatedAt }, origin)
+}
+
 // ---------------------------------------------------------------- acesso à AWS
 async function defaultAws(env) {
   const s3sdk = await import('@aws-sdk/client-s3')
@@ -221,6 +443,15 @@ async function defaultAws(env) {
     async putHabits(item) {
       const Item = Object.fromEntries(Object.entries(item).filter(([, value]) => value !== undefined).map(([key, value]) => [key, toAttribute(value)]))
       await db.send(new dbsdk.PutItemCommand({ TableName, Item }))
+    },
+    // Altera só as preferências; hábitos e check-ins do mesmo item continuam iguais.
+    async updateSettings(userId, settings, updatedAt, email) {
+      await db.send(new dbsdk.UpdateItemCommand({
+        TableName,
+        Key: { userId: { S: habitsKey(userId) } },
+        UpdateExpression: 'SET settings = :s, updatedAt = :u, ownerId = :o, email = if_not_exists(email, :e)',
+        ExpressionAttributeValues: { ':s': toAttribute(settings), ':u': { S: updatedAt }, ':o': { S: userId }, ':e': { S: email } },
+      }))
     },
   }
 }
@@ -284,10 +515,12 @@ export function createHandler({ env = process.env, aws, now = () => new Date() }
 
     const route = String(event.resource ?? event.path ?? '').replace(/\/+$/, '')
     const isHabits = route.endsWith('/habits')
+    const view = VIEW_ROUTES.find(path => route.endsWith(path))
 
     try {
       const store = await awsPromise
       if (isHabits) return await handleHabits(method, event, userId, store, now, reply, origin)
+      if (view) return await handleView(view, method, event, userId, store, now, reply, origin)
       if (method === 'PUT' || method === 'POST') {
         const body = event.isBase64Encoded ? Buffer.from(event.body ?? '', 'base64').toString('utf8') : event.body
         const data = processProfile(body)
@@ -323,8 +556,8 @@ export function createHandler({ env = process.env, aws, now = () => new Date() }
       return reply(405, { message: 'Método não permitido.' }, origin)
     } catch (error) {
       if (error instanceof HttpError) return reply(error.status, { message: error.message }, origin)
-      log(isHabits ? 'Erro na rota /habits' : 'Erro na rota /profile', { userId, method, error: error?.name ?? String(error) })
-      return reply(500, { message: isHabits ? 'Não foi possível salvar os hábitos agora.' : 'Não foi possível processar a foto agora.' }, origin)
+      log(`Erro na rota ${view ?? (isHabits ? '/habits' : '/profile')}`, { userId, method, error: error?.name ?? String(error) })
+      return reply(500, { message: view ? 'Não foi possível consultar seus dados agora.' : isHabits ? 'Não foi possível salvar os hábitos agora.' : 'Não foi possível processar a foto agora.' }, origin)
     }
   }
 }

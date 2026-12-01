@@ -6,13 +6,17 @@ import { isNumericTracking } from '../lib/tracking'
 import NumericProgress from './NumericProgress'
 import CheckInStatusBadge from './CheckInStatusBadge'
 import EmptyState from './EmptyState'
+import { useApiView } from '../lib/useApiView'
+import type { HistoryView } from '../lib/apiViews'
 
 export default function HistoryPanel({ habits, records, today, onEdit }: { habits: Habit[]; records: CheckIn[]; today: string; onEdit: (habit: Habit, record: CheckIn) => void }) {
   const [period, setPeriod] = useState(0)
   const [habitId, setHabitId] = useState('')
   const [date, setDate] = useState('')
   const first = period ? previousDays(period, new Date(`${today}T12:00:00`))[0] : ''
-  const history = records.filter(c => c.date >= first && c.date <= today && (!date || date === c.date) && (!habitId || c.habitId === Number(habitId))).sort((a, b) => b.date.localeCompare(a.date) || (b.time ?? '').localeCompare(a.time ?? '') || a.habitId - b.habitId)
+  // Com a nuvem ligada, a lista vem de GET /history com os mesmos filtros; sem ela, do cálculo local.
+  const server = useApiView<HistoryView>('history', { date: today, period, habitId, on: date })
+  const history: CheckIn[] = server ? server.items : records.filter(c => c.date >= first && c.date <= today && (!date || date === c.date) && (!habitId || c.habitId === Number(habitId))).sort((a, b) => b.date.localeCompare(a.date) || (b.time ?? '').localeCompare(a.time ?? '') || a.habitId - b.habitId)
   return <section className="panel"><div className="section-heading"><div><h2>Seu diário de registros</h2><p className="muted">Resultados e contexto, do mais recente ao mais antigo.</p></div><span className="badge">{history.length} check-ins</span></div>
     <div className="filters"><label>Período<select value={period} onChange={e => setPeriod(Number(e.target.value))}><option value={0}>Todos</option><option value={7}>Últimos 7 dias</option><option value={30}>Últimos 30 dias</option></select></label><label>Hábito<select value={habitId} onChange={e => setHabitId(e.target.value)}><option value="">Todos os hábitos</option>{habits.map(h => <option key={h.id} value={h.id}>{h.title}</option>)}</select></label><label>Data específica<input type="date" max={today} value={date} onChange={e => setDate(e.target.value)} /></label><button className="secondary self-end" onClick={() => { setDate(''); setPeriod(0); setHabitId('') }}>Limpar filtros</button></div>
     {!history.length ? <EmptyState title={records.length ? 'Nenhum check-in neste período.' : 'Nenhum check-in ainda.'} text={records.length ? 'Ajuste os filtros para consultar outros registros.' : 'Quando você registrar seu primeiro hábito, ele aparecerá aqui.'} /> : <div className="history-list">{history.map(record => {
