@@ -5,7 +5,7 @@ Critérios do projeto final e como o StreakFlow os atende.
 | Critério | Endereço | O que responde |
 |---|---|---|
 | Aplicação acessível pelo DNS | `https://www.mateus-pinheiro.feliz.web.ufersa.dev.br` | Amplify Hosting (frontend) |
-| Alteração de dados na camada de persistência via API | `https://api.mateus-pinheiro.feliz.web.ufersa.dev.br/profile` | API Gateway REST `streakflow-api` → Lambda `streakflow-profile` → DynamoDB `mateus-pinheiro-message-2026.2` e S3 `mateus-pinheiro-profile-2026.2` (PUT altera o perfil) |
+| Alteração de dados na camada de persistência via API | `https://api.mateus-pinheiro.feliz.web.ufersa.dev.br/habits` e `/profile` | API Gateway REST `streakflow-api` → Lambda `streakflow-profile` → DynamoDB `mateus-pinheiro-message-2026.2` (PUT `/habits` grava hábitos e check-ins; PUT `/profile` altera o perfil, com a foto no S3 `mateus-pinheiro-profile-2026.2`). Ver `HABITOS_AWS_IMPLEMENTACAO.md`. |
 | Chat de IA protegido por JWT do Cognito | `wss://chat.mateus-pinheiro.feliz.web.ufersa.dev.br` | API Gateway WebSocket: `$connect` valida o access token do Cognito; `$default` → Lambda `streakflow-agent` (Strands), que valida o token de novo em cada mensagem |
 | Agente de IA com memória | Assistente IA | Strands `S3SessionManager`: histórico por usuário em `s3://mateus-pinheiro-profile-2026.2/agent-sessions/` |
 

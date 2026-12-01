@@ -52,9 +52,16 @@ export type StreakFlowData = {
   habits: Habit[]
   completions: Completion[]
   settings: Settings
+  owner?: string // sub do Cognito dono da cópia local (cache dos dados da AWS).
 }
+
+// Dados enviados à rota /habits da API (sem a conta local antiga).
+export type CloudData = Pick<StreakFlowData, 'version' | 'habits' | 'completions' | 'settings'>
+export type SyncStatus = 'local' | 'loading' | 'synced' | 'saving' | 'error'
 
 export type StreakFlowState = StreakFlowData & {
   authenticated: boolean
   storageError: string | null
+  sync: SyncStatus
+  syncError: string | null
 }

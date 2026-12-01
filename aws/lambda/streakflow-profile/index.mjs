@@ -4,6 +4,9 @@
 //    opcionalmente, a foto do perfil. A foto é validada e gravada no S3; os dados
 //    cadastrais e a referência da foto ficam no DynamoDB.
 //  - GET: devolve os dados cadastrais e a foto do perfil (em base64).
+// Rota /habits, protegida pelo mesmo autorizador Cognito:
+//  - PUT: grava no DynamoDB os hábitos, os check-ins e as preferências do usuário.
+//  - GET: devolve esses dados (404 quando o usuário ainda não salvou nada).
 // O usuário é identificado pelo "sub" do token já validado pelo autorizador.
 // Sem dependências externas: usa o AWS SDK v3 que já vem no runtime Node.js da Lambda.
 
@@ -103,6 +106,78 @@ export function processProfile(body) {
   return { name, phone, city, bio, photo }
 }
 
+// ---------------------------------------------------------------- hábitos (rota /habits)
+// Os hábitos, os check-ins e as preferências de cada usuário ficam em um item próprio
+// da mesma tabela, com a chave userId = "habits#<sub>". O item do perfil (userId = <sub>)
+// não é alterado por esta rota.
+export const HABITS_MAX_BYTES = 350 * 1024 // limite de um item do DynamoDB: 400 KB
+export const HABITS_MAX_ITEMS = 500
+export const CHECKINS_MAX_ITEMS = 20000
+const CHECKIN_STATUS = ['pending', 'completed', 'partial', 'postponed', 'planned_rest', 'skipped']
+const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
+export const habitsKey = userId => `habits#${userId}`
+
+const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Valida o corpo do PUT /habits. A validação completa de cada campo é feita pelo app; aqui
+ *  garantimos a estrutura, os limites de tamanho e a ligação entre check-ins e hábitos. */
+export function processHabits(body) {
+  if (typeof body !== 'string' || !body) throw new HttpError(400, 'Envie os hábitos em JSON.')
+  if (Buffer.byteLength(body, 'utf8') > HABITS_MAX_BYTES) throw new HttpError(413, 'Os dados de hábitos passaram do limite de 350 KB.')
+  let input
+  try { input = JSON.parse(body) } catch { throw new HttpError(400, 'Envie os hábitos em JSON.') }
+  if (!isObject(input) || input.version !== 3) throw new HttpError(400, 'Versão dos dados de hábitos inválida.')
+  const { habits, completions, settings } = input
+  if (!Array.isArray(habits) || habits.length > HABITS_MAX_ITEMS) throw new HttpError(400, `Envie uma lista de até ${HABITS_MAX_ITEMS} hábitos.`)
+  if (!Array.isArray(completions) || completions.length > CHECKINS_MAX_ITEMS) throw new HttpError(400, `Envie uma lista de até ${CHECKINS_MAX_ITEMS} check-ins.`)
+  if (!isObject(settings)) throw new HttpError(400, 'Preferências inválidas.')
+  const ids = new Set()
+  for (const habit of habits) {
+    if (!isObject(habit) || !Number.isSafeInteger(habit.id) || typeof habit.title !== 'string' || !habit.title.trim() || habit.title.length > 100 || !DATE_KEY.test(String(habit.createdAt))) {
+      throw new HttpError(400, 'Hábito inválido.')
+    }
+    if (ids.has(habit.id)) throw new HttpError(400, 'Hábitos duplicados.')
+    ids.add(habit.id)
+  }
+  const seen = new Set()
+  for (const record of completions) {
+    if (!isObject(record) || !ids.has(record.habitId) || !DATE_KEY.test(String(record.date)) || record.id !== `${record.habitId}:${record.date}` || !CHECKIN_STATUS.includes(record.status)) {
+      throw new HttpError(400, 'Check-in inválido.')
+    }
+    if (seen.has(record.id)) throw new HttpError(400, 'Check-ins duplicados.')
+    seen.add(record.id)
+  }
+  return { version: 3, habits, completions, settings }
+}
+
+// Conversão entre valores JavaScript e o formato de atributos do DynamoDB (sem dependências).
+export function toAttribute(value) {
+  if (value === null) return { NULL: true }
+  if (typeof value === 'string') return { S: value }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new HttpError(400, 'Número inválido nos dados de hábitos.')
+    return { N: String(value) }
+  }
+  if (typeof value === 'boolean') return { BOOL: value }
+  if (Array.isArray(value)) return { L: value.filter(v => v !== undefined).map(toAttribute) }
+  if (isObject(value)) {
+    const M = {}
+    for (const [key, item] of Object.entries(value)) if (item !== undefined) M[key] = toAttribute(item)
+    return { M }
+  }
+  throw new HttpError(400, 'Valor inválido nos dados de hábitos.')
+}
+
+export function fromAttribute(attr) {
+  if ('S' in attr) return attr.S
+  if ('N' in attr) return Number(attr.N)
+  if ('BOOL' in attr) return attr.BOOL
+  if ('NULL' in attr) return null
+  if ('L' in attr) return attr.L.map(fromAttribute)
+  if ('M' in attr) return Object.fromEntries(Object.entries(attr.M).map(([key, item]) => [key, fromAttribute(item)]))
+  return undefined
+}
+
 // ---------------------------------------------------------------- acesso à AWS
 async function defaultAws(env) {
   const s3sdk = await import('@aws-sdk/client-s3')
@@ -138,7 +213,42 @@ async function defaultAws(env) {
       }
       await db.send(new dbsdk.PutItemCommand({ TableName, Item }))
     },
+    async getHabits(userId) {
+      const out = await db.send(new dbsdk.GetItemCommand({ TableName, Key: { userId: { S: habitsKey(userId) } } }))
+      if (!out.Item) return null
+      return Object.fromEntries(Object.entries(out.Item).map(([key, value]) => [key, fromAttribute(value)]))
+    },
+    async putHabits(item) {
+      const Item = Object.fromEntries(Object.entries(item).filter(([, value]) => value !== undefined).map(([key, value]) => [key, toAttribute(value)]))
+      await db.send(new dbsdk.PutItemCommand({ TableName, Item }))
+    },
   }
+}
+
+async function handleHabits(method, event, userId, store, now, reply, origin) {
+  if (method === 'PUT') {
+    const body = event.isBase64Encoded ? Buffer.from(event.body ?? '', 'base64').toString('utf8') : event.body
+    const data = processHabits(body)
+    const updatedAt = now().toISOString()
+    await store.putHabits({
+      userId: habitsKey(userId),
+      ownerId: userId,
+      email: event.requestContext.authorizer.claims.email ?? '',
+      ...data,
+      habitCount: data.habits.length,
+      checkInCount: data.completions.length,
+      updatedAt,
+    })
+    log('Hábitos salvos', { userId, habits: data.habits.length, checkIns: data.completions.length })
+    return reply(200, { updatedAt, habitCount: data.habits.length, checkInCount: data.completions.length }, origin)
+  }
+  if (method === 'GET') {
+    const item = await store.getHabits(userId)
+    if (!item) return reply(404, { message: 'Nenhum hábito salvo ainda.' }, origin)
+    log('Hábitos lidos', { userId, habits: item.habits?.length ?? 0 })
+    return reply(200, { data: { version: 3, habits: item.habits ?? [], completions: item.completions ?? [], settings: item.settings ?? {} }, updatedAt: item.updatedAt ?? null }, origin)
+  }
+  return reply(405, { message: 'Método não permitido.' }, origin)
 }
 
 const publicProfile = item => ({
@@ -172,8 +282,12 @@ export function createHandler({ env = process.env, aws, now = () => new Date() }
     if (!userId) return reply(401, { message: 'Não autenticado.' }, origin)
     awsPromise ??= defaultAws(env)
 
+    const route = String(event.resource ?? event.path ?? '').replace(/\/+$/, '')
+    const isHabits = route.endsWith('/habits')
+
     try {
       const store = await awsPromise
+      if (isHabits) return await handleHabits(method, event, userId, store, now, reply, origin)
       if (method === 'PUT' || method === 'POST') {
         const body = event.isBase64Encoded ? Buffer.from(event.body ?? '', 'base64').toString('utf8') : event.body
         const data = processProfile(body)
@@ -209,8 +323,8 @@ export function createHandler({ env = process.env, aws, now = () => new Date() }
       return reply(405, { message: 'Método não permitido.' }, origin)
     } catch (error) {
       if (error instanceof HttpError) return reply(error.status, { message: error.message }, origin)
-      log('Erro na rota /profile', { userId, method, error: error?.name ?? String(error) })
-      return reply(500, { message: 'Não foi possível processar a foto agora.' }, origin)
+      log(isHabits ? 'Erro na rota /habits' : 'Erro na rota /profile', { userId, method, error: error?.name ?? String(error) })
+      return reply(500, { message: isHabits ? 'Não foi possível salvar os hábitos agora.' : 'Não foi possível processar a foto agora.' }, origin)
     }
   }
 }

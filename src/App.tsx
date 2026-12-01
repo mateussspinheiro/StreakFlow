@@ -35,7 +35,7 @@ function LegacyRedirect({ to }: { to: string }) {
 function App() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { storageError, settings } = useStreakFlow();
+  const { storageError, settings, sync, syncError } = useStreakFlow();
   const { isAuthenticated: session, user, isLoading, error: authIssue, signOut, checkSession, oauthDestination, clearOAuthDestination } = useAuth();
   useTheme(settings.theme);
   const profile = user ?? { name: 'Visitante', email: '' };
@@ -66,7 +66,7 @@ function App() {
 
   return (
     <>
-    {(storageError || error || authIssue) && <div role="alert" className="storage-alert">{storageError || error || authIssue}<button className="secondary" onClick={() => { setError(''); refreshState(); void checkSession(); }}>Tentar novamente</button></div>}
+    {(storageError || error || authIssue || (session && sync === 'error' && syncError)) && <div role="alert" className="storage-alert">{storageError || error || authIssue || syncError}<button className="secondary" onClick={() => { setError(''); refreshState(); void checkSession(); }}>Tentar novamente</button></div>}
     <Routes>
       {/* PÁGINAS PÚBLICAS */}
 

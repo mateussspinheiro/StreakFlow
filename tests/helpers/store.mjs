@@ -16,7 +16,7 @@ export function app(initial = [], clock = Date) {
     if (modules.has(name)) return modules.get(name)
     const source = readFileSync(new URL(`../../src/lib/${name}.ts`, import.meta.url), 'utf8')
     const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-    const context = { exports: {}, Date: clock, localStorage, sessionStorage: { getItem: () => null }, crypto: webcrypto, TextEncoder, require: path => load(path.slice(2)) }
+    const context = { exports: {}, Date: clock, setTimeout, clearTimeout, localStorage, sessionStorage: { getItem: () => null }, crypto: webcrypto, TextEncoder, require: path => load(path.slice(2)) }
     vm.runInNewContext(compiled, context)
     modules.set(name, context.exports)
     return context.exports

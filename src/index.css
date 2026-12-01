@@ -95,6 +95,10 @@ legend { font-size: 14px; font-weight: 650; margin-bottom: 10px; }
 .sidebar-profile > div { min-width: 0; }
 .sidebar-profile strong, .sidebar-profile p { display: block; overflow-wrap: anywhere; font-size: 12px; }
 .sidebar-profile p { color: var(--muted); font-size: 11px; margin-top: 3px; }
+.sidebar-profile .sync-status { display: flex; align-items: center; gap: 5px; }
+.sidebar-profile .sync-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.sidebar-profile .sync-synced { color: #22a06b; }
+.sidebar-profile .sync-error { color: #e5484d; }
 .dashboard-main { margin-left: 248px; min-width: 0; }
 .page-content { max-width: 1392px; margin: auto; padding: 38px; display: flex; flex-direction: column; gap: 24px; }
 .page-heading, .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }

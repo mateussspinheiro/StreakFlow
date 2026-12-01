@@ -1,4 +1,4 @@
-﻿import type { CheckInInput, Completion, Habit, HabitInput, Profile, Settings, StreakFlowData, StreakFlowState, User } from './types'
+﻿import type { CheckInInput, CloudData, Completion, Habit, HabitInput, Profile, Settings, StreakFlowData, StreakFlowState, SyncStatus, User } from './types'
 import { dateKey, isDateKey, weekDays } from './habits'
 import { addValues, calculateProgressPercentage, getCheckInStatus, getTracking, isNumericTracking, validateTracking, validateValue } from './tracking'
 import { getHabitStreaks, isPlannedRest } from './consistency'
@@ -36,7 +36,7 @@ function validateData(value: unknown): StreakFlowData {
     if (!seen.has(key)) completions.push(record as Completion)
     seen.add(key)
   }
-  return { version: 3, user: value.user, habits, completions, settings: { ...value.settings, theme: value.settings.theme ?? 'system' } }
+  return { version: 3, user: value.user, habits, completions, settings: { ...value.settings, theme: value.settings.theme ?? 'system' }, ...(typeof value.owner === 'string' && value.owner ? { owner: value.owner } : {}) }
 }
 
 // Migração única da implementação anterior; os dados originais da aba são preservados.
@@ -68,14 +68,38 @@ let authenticatedUser: (Profile & { sub: string }) | null = null
 let snapshot: StreakFlowState | undefined
 const listeners = new Set<() => void>()
 
+// ---------------------------------------------------------------- sincronização com a AWS
+// Com a nuvem configurada, a fonte dos hábitos é a rota /habits da API (Lambda + DynamoDB).
+// O localStorage vira um cache da última versão do usuário logado (campo owner = sub).
+export type CloudSync = { load(): Promise<unknown | null>; save(data: CloudData): Promise<void> }
+export const SAVE_DELAY_MS = 400
+let cloud: CloudSync | null = null
+let syncStatus: SyncStatus = 'local'
+let syncError: string | null = null
+let cloudReadyFor: string | null = null // sub cujos dados já foram carregados da nuvem
+let syncRevision = 0
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+let saving = false
+let pendingSave = false
+
+export function configureCloudSync(adapter: CloudSync | null) {
+  cloud = adapter
+}
+
+const meta = () => ({ authenticated: !!authenticatedUser, sync: syncStatus, syncError })
+const cloudPayload = (data: StreakFlowData): CloudData => ({ version: 3, habits: data.habits, completions: data.completions, settings: data.settings })
+const errorText = (error: unknown, fallback: string) => isRecord(error) && typeof error.message === 'string' && error.message ? error.message : fallback
+
 export function getState(): StreakFlowState {
   if (snapshot) return snapshot
   try {
     const stored = readStored('data')
-    const data = stored === null ? migrateLegacy() : validateData(stored)
-    snapshot = { ...data, authenticated: !!authenticatedUser, storageError: null }
+    let data = stored === null ? migrateLegacy() : validateData(stored)
+    // A cópia local de outra conta nunca é exibida para o usuário logado.
+    if (cloud && authenticatedUser && data.owner && data.owner !== authenticatedUser.sub) data = { ...emptyData(), owner: authenticatedUser.sub }
+    snapshot = { ...data, ...meta(), storageError: null }
   } catch {
-    snapshot = { ...emptyData(), authenticated: false, storageError: 'Não foi possível carregar os dados locais. O armazenamento pode estar bloqueado ou conter dados inválidos. Os dados originais foram preservados; verifique o navegador e tente novamente.' }
+    snapshot = { ...emptyData(), ...meta(), authenticated: false, storageError: 'Não foi possível carregar os dados locais. O armazenamento pode estar bloqueado ou conter dados inválidos. Os dados originais foram preservados; verifique o navegador e tente novamente.' }
   }
   return snapshot
 }
@@ -112,9 +136,72 @@ function writableState() {
 
 function commit(data: StreakFlowData) {
   writableState()
-  const next = validateData(data)
+  const toCloud = !!cloud && !!authenticatedUser && cloudReadyFor === authenticatedUser.sub
+  const next = validateData(toCloud ? { ...data, owner: authenticatedUser!.sub } : data)
   writeStored('data', next)
-  publish({ ...next, authenticated: !!authenticatedUser, storageError: null })
+  if (toCloud) { syncStatus = 'saving'; syncError = null }
+  publish({ ...next, ...meta(), storageError: null })
+  if (toCloud) scheduleSave()
+}
+
+function scheduleSave(delay = SAVE_DELAY_MS) {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => { void flushSave() }, delay)
+}
+
+// Envia o documento inteiro (PUT /habits). Um envio por vez; alterações feitas durante o
+// envio geram um novo envio logo em seguida.
+async function flushSave() {
+  saveTimer = undefined
+  if (!cloud || !authenticatedUser) return
+  if (saving) { pendingSave = true; return }
+  saving = true
+  const revision = syncRevision
+  try {
+    await cloud.save(cloudPayload(getState()))
+    if (revision === syncRevision && !pendingSave && !saveTimer) setSync('synced', null)
+  } catch (error) {
+    if (revision === syncRevision) setSync('error', errorText(error, 'Não foi possível salvar seus hábitos na nuvem. As alterações ficaram neste navegador.'))
+  } finally {
+    saving = false
+    if (pendingSave) { pendingSave = false; void flushSave() }
+  }
+}
+
+function setSync(status: SyncStatus, error: string | null) {
+  syncStatus = status
+  syncError = error
+  publish({ ...getState(), ...meta() })
+}
+
+// Carrega os hábitos do usuário da nuvem. Se ele ainda não tem nada salvo, envia a cópia
+// local (primeiro acesso depois desta versão), desde que ela não seja de outra conta.
+async function loadFromCloud(sub: string) {
+  const request = ++syncRevision
+  try {
+    const remote = await cloud!.load()
+    if (request !== syncRevision) return
+    let local: StreakFlowData | null = null
+    try { const stored = readStored('data'); local = stored === null ? null : validateData(stored) } catch { local = null }
+    let data: StreakFlowData
+    if (remote !== null) {
+      data = { ...validateData({ ...(isRecord(remote) ? remote : {}), version: 3, user: null }), owner: sub }
+    } else {
+      const mine = !!local && (local.owner === sub || local.owner === undefined)
+      const migrate = mine && (local!.habits.length > 0 || local!.completions.length > 0)
+      data = migrate ? { ...local!, owner: sub } : { ...emptyData(), settings: mine ? { ...local!.settings } : { ...DEFAULT_SETTINGS }, owner: sub }
+      if (migrate) await cloud!.save(cloudPayload(data))
+      if (request !== syncRevision) return
+    }
+    try { writeStored('data', data) } catch { /* a cópia local é só um cache */ }
+    cloudReadyFor = sub
+    syncStatus = 'synced'
+    syncError = null
+    publish({ ...data, ...meta(), storageError: null })
+  } catch (error) {
+    if (request !== syncRevision) return
+    setSync('error', errorText(error, 'Não foi possível carregar seus hábitos da nuvem.'))
+  }
 }
 
 export function validateProfile(profile: Profile): Profile {
@@ -127,13 +214,44 @@ export function validateProfile(profile: Profile): Profile {
 
 // Estado em memoria recebido do servico Cognito. Nunca persistido.
 export function setAuthenticatedUser(user: (Profile & { sub: string }) | null) {
+  const previous = authenticatedUser?.sub ?? null
   authenticatedUser = user
-  publish({ ...getState(), authenticated: !!user })
+  if (!cloud) {
+    publish({ ...getState(), authenticated: !!user })
+    return
+  }
+  if (!user) {
+    syncRevision++
+    clearTimeout(saveTimer)
+    saveTimer = undefined
+    pendingSave = false
+    cloudReadyFor = null
+    syncStatus = 'local'
+    syncError = null
+    snapshot = undefined
+    publish(getState())
+    return
+  }
+  if (user.sub !== previous || (syncStatus === 'error' && cloudReadyFor !== user.sub)) {
+    cloudReadyFor = null
+    syncStatus = 'loading'
+    syncError = null
+    snapshot = undefined
+    publish(getState())
+    void loadFromCloud(user.sub)
+    return
+  }
+  // Nova tentativa depois de uma falha de envio (botão "Tentar novamente").
+  if (syncStatus === 'error') { syncStatus = 'saving'; syncError = null; scheduleSave(0) }
+  publish({ ...getState(), ...meta() })
 }
 
 function authenticatedState() {
   const current = writableState()
   if (!current.authenticated) throw new Error('Entre na sua conta para continuar.')
+  if (cloud && authenticatedUser && cloudReadyFor !== authenticatedUser.sub) {
+    throw new Error(syncStatus === 'error' ? `${syncError ?? 'Não foi possível carregar seus hábitos da nuvem.'} Use "Tentar novamente".` : 'Aguarde: carregando seus hábitos da nuvem.')
+  }
   return current
 }
 
