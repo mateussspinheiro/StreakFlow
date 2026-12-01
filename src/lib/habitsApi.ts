@@ -33,7 +33,7 @@ async function request(url: string, init: RequestInit, fetchImpl: Fetch) {
   try {
     return await fetchImpl(url, init)
   } catch {
-    throw new Error('Sem conexão com a API de hábitos. Verifique a internet e tente novamente.')
+    throw new Error('Não foi possível conectar à API da AWS. Verifique a internet e tente novamente.')
   }
 }
 

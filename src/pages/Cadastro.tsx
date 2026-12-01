@@ -79,7 +79,7 @@ function Cadastro() {
           Comece a construir hábitos consistentes.
         </p>
         <p className="mt-3 text-sm text-gray-500">
-          Confirme seu e-mail para ativar sua conta. Seus hábitos continuam salvos neste navegador.
+          Confirme seu e-mail para ativar sua conta. Seus hábitos ficam salvos na AWS, ligados à sua conta.
         </p>
 
         <form

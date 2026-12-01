@@ -137,7 +137,7 @@ test('Cliente: GET e PUT com fetch e o token no cabeçalho Authorization', async
   const opts = { endpoint: 'https://api.example/habits', getToken: async () => 't' }
   assert.equal(await client.fetchHabits({ ...opts, fetchImpl: async () => ({ ok: false, status: 404 }) }), null)
   await assert.rejects(client.fetchHabits({ ...opts, fetchImpl: async () => ({ ok: false, status: 401, json: async () => ({}) }) }), /sessão expirou/)
-  await assert.rejects(client.saveHabits(doc, { ...opts, fetchImpl: async () => { throw new TypeError('Failed to fetch') } }), /Sem conexão/)
+  await assert.rejects(client.saveHabits(doc, { ...opts, fetchImpl: async () => { throw new TypeError('Failed to fetch') } }), /Não foi possível conectar/)
 })
 
 // ---------------------------------------------------------------- store + nuvem

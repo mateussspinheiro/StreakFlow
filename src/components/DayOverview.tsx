@@ -23,12 +23,12 @@ export default function DayOverview({ habits, records, today, pulse, server }: {
       <Stat icon="target" label="Hábitos ativos" value={active} detail="Na sua rotina" />
       <Stat icon="check" label="Concluídos hoje" value={`${completed}/${scheduled}`} detail={rest ? `${rest} em descanso planejado` : 'Registros completos'} />
       <Stat icon="chart" label="Progresso diário" value={resting ? '—' : `${progress}%`} detail="Sem descansos planejados" />
-      <Stat icon="flame" label="Streak atual" value={`${currentStreak} dias`} detail="Maior sequência atual" />
-      <Stat icon="history" label="Melhor streak" value={`${bestStreak} dias`} detail="Seu recorde registrado" />
+      <Stat icon="flame" label="Streak atual" value={`${currentStreak} ${currentStreak === 1 ? 'dia' : 'dias'}`} detail="Maior sequência atual" />
+      <Stat icon="history" label="Melhor streak" value={`${bestStreak} ${bestStreak === 1 ? 'dia' : 'dias'}`} detail="Seu recorde registrado" />
     </section>
     <section className={`day-progress panel ${finished ? 'day-finished' : ''}`} aria-label="Progresso de hoje">
       <div className="day-progress-main"><p className="eyebrow">UM PASSO DE CADA VEZ</p><h2>{resting ? 'Descanso planejado' : finished ? 'Dia concluído' : 'Progresso de hoje'}</h2><p className="muted">{resting ? 'Hoje todos os hábitos estão em descanso planejado.' : finished ? 'Todos os hábitos planejados foram registrados.' : `${completed} de ${scheduled} hábitos concluídos`}</p><div className="progress-label"><span>{resting ? 'Sua sequência está preservada, sem somar conclusões.' : remaining === 1 ? 'Falta apenas 1 hábito para completar o dia.' : active ? 'Encontre seu ritmo. O próximo registro conta.' : 'Comece criando seu primeiro hábito.'}</span><strong>{progress}%</strong></div><progress max={100} value={progress} aria-label="Porcentagem concluída hoje" /></div>
-      <div className="streak-display"><Mascot key={pulse} size={68} animate={pulse > 0} /><strong>{currentStreak}</strong><span>dias seguidos</span></div>
+      <div className="streak-display"><Mascot key={pulse} size={68} animate={pulse > 0} /><strong>{currentStreak}</strong><span>{currentStreak === 1 ? 'dia seguido' : 'dias seguidos'}</span></div>
     </section>
   </>
 }
